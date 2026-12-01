@@ -171,6 +171,8 @@ def parse_sitemap(content: bytes) -> tuple[list[tuple[str, str]], list[str]]:
                 loc = (ch.text or "").strip()
             elif t == "lastmod":
                 lastmod = (ch.text or "").strip()
+        if not loc and not len(el):  # Taleo writes <sitemap>https://...</sitemap> with no <loc>
+            loc = (el.text or "").strip()
         if not loc:
             continue
         (children if tag == "sitemap" else urls).append((loc, lastmod) if tag != "sitemap" else loc)
@@ -190,7 +192,8 @@ def read_sitemaps(session, start: list[str], keep=lambda u: True) -> list[tuple[
             if len(seen) == 1 and not queue:
                 raise
             continue
-        queue += [k for k in kids if k not in seen and ("job" in k.lower() or "posting" in k.lower() or len(kids) < 6)]
+        queue += [k for k in kids if k not in seen and ("job" in k.lower() or "posting" in k.lower()
+                                                        or "portalcode" in k.lower() or len(kids) < 6)]
         for u, lm in urls:
             if keep(u):
                 out[u] = lm
@@ -352,6 +355,8 @@ def sitemap_starts(ats: str, board: str) -> tuple[str, list[str]]:
         return base, [base + "/sitemap.xml"]
     base = board if board.startswith("http") else f"https://{board}"
     base = base.rstrip("/")
+    if ats == "taleo":  # Taleo keeps its sitemap index under /careersection/, one sitemap per career section
+        return base, [base + "/careersection/sitemap.jss"]
     return base, [base + "/sitemap.xml", base + "/sitemap_index.xml"]
 
 
@@ -382,8 +387,12 @@ def fetch_careersite(ats: str, board: str, company: str = "", session=None, exis
     # read US job pages first (location is in Workday URLs); the rest come from their URLs until a later run
     from jobfeed.levels import is_us
     entries.sort(key=lambda e: 0 if is_us((parse_url(e[0]) or {}).get("location", "")) else 1)
+    seen_ids: set[str] = set()
     for url, lastmod in entries:
         info = parse_url(url) or {"id": url.rstrip("/").rsplit("/", 1)[-1][:80], "title": "", "location": ""}
+        if str(info["id"]) in seen_ids:
+            continue  # one role listed in several career sections (Taleo) or sitemaps: read it once
+        seen_ids.add(str(info["id"]))
         old = existing.get(url)
         detail = {}
         need = old is None or not old["has_desc"]

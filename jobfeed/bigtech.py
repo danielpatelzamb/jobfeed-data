@@ -1,8 +1,9 @@
 """Roles from big employers' own careers sites, where the site's rules allow reading them.
 
-Google: its terms allow automated access that follows its robots.txt, and robots.txt only rules out paging through
-search results (`page=`). So we run a fixed set of first-page searches (role x level, United States), one request a
-second, and read the job links they show. robots.txt is checked before every request.
+Google: its terms allow automated access that follows its robots.txt. When robots.txt allowed first-page searches we
+ran a fixed set (role x level, United States), one request a second. As of Dec 2026 robots.txt rules out the job
+search and job pages entirely, so the reader stops with a robots error and tries again after the 14-day pause.
+robots.txt is checked before every request.
 
 Not read, on purpose (see CLAUDE.md): Meta (automated collection needs its written permission), Amazon (its
 conditions of use bar data-gathering tools), Apple and Microsoft (their sites don't let crawlers read robots.txt).
@@ -80,9 +81,11 @@ def fetch_google(board: str = "google", company: str = "", session=None, existin
     from jobfeed.careers import _get, allowed
     s = session or requests.Session()
     found: dict[str, dict] = {}
-    errors = 0
-    for url in queries or google_queries():
+    errors = blocked = 0
+    urls = queries or google_queries()
+    for url in urls:
         if not allowed(s, url):
+            blocked += 1
             continue
         try:
             page = _get(s, url, "text/html").text
@@ -96,6 +99,8 @@ def fetch_google(board: str = "google", company: str = "", session=None, existin
             errors += 1
             if "bot check" in str(exc) or errors >= 5:
                 break  # never pushed past a challenge; what we have is kept
+    if blocked == len(urls):  # Google's robots.txt rules out these pages: we stop, and check again after the pause
+        raise BoardError("robots.txt doesn't allow reading Google's job search pages")
     if not found and errors:
         raise BoardError("Google careers didn't answer; trying again next run")
     return [Job(source="google", board="google", job_id=j["id"], company="Google", title=j["title"][:200],
