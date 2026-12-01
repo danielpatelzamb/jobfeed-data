@@ -10,8 +10,7 @@ import requests
 from jobfeed import careers
 from jobfeed.sources import BoardError
 
-TALEO = ["https://aa010.taleo.net", "https://aarcorp.taleo.net", "https://acthealth.taleo.net",
-         "https://aa115.taleo.net"]
+TALEO = ["https://aarcorp.taleo.net", "https://acthealth.taleo.net"]
 
 
 def show(label, text, n=600):
@@ -22,7 +21,15 @@ def show(label, text, n=600):
 def google(s):
     from jobfeed.bigtech import google_queries, parse_google_results
     url = google_queries()[0]
-    print("GOOGLE", url, "allowed:", careers.allowed(s, url))
+    ok = careers.allowed(s, url)
+    print("GOOGLE", url, "allowed:", ok)
+    rp = careers.robots_for(s, url)
+    print("robots says for other shapes:", {u: careers.allowed(s, u) for u in (
+        "https://www.google.com/about/careers/applications/jobs/results/",
+        "https://www.google.com/about/careers/applications/jobs/results/?q=engineer",
+        "https://www.google.com/about/careers/applications/jobs/results/123-x")})
+    if not ok:
+        return
     try:
         page = careers._get(s, url, "text/html").text
     except BoardError as exc:
@@ -48,12 +55,15 @@ def taleo(s, base):
     rp = careers.robots_for(s, base)
     maps = (rp.site_maps() or []) if rp else []
     print("declared sitemaps:", maps[:5])
-    for sm in maps[:2] + [base + "/sitemap.xml"]:
+    for sm in maps[:2] + [base + p for p in ("/careersection/sitemap.jss", "/careersection/sitemap.jss?lang=en",
+                                             "/careersection/2/jobsearch.ftl", "/careersection/1/jobsearch.ftl")]:
         if not careers.allowed(s, sm):
             print(sm, "not allowed by robots.txt")
             continue
         try:
             r = careers._get(s, sm, "application/xml")
+            print(sm, "->", r.status_code, r.headers.get("content-type"), len(r.content), "bytes")
+            show("start", r.text, 400)
             urls, kids = careers.parse_sitemap(r.content)
             print(sm, "->", r.status_code, len(urls), "urls,", len(kids), "child sitemaps")
             print("  sample:", [u for u, _ in urls[:3]], kids[:3])
