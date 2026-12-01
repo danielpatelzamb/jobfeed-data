@@ -71,11 +71,26 @@ def taleo(s, base):
             print(sm, "->", exc)
 
 
+def taleo_portal(s, url):
+    if not careers.allowed(s, url):
+        print(url, "not allowed")
+        return
+    r = careers._get(s, url, "application/xml")
+    print(url, "->", r.status_code, len(r.content), "bytes")
+    show("portal sitemap", r.text, 900)
+    job = re.search(r"https?://[^<\s]+jobdetail\.ftl[^<\s]*", r.text)
+    if job and careers.allowed(s, job.group(0)):
+        page = careers._get(s, job.group(0).replace("&amp;", "&"), "text/html").text
+        print("job page bytes", len(page), "ld+json:", "application/ld+json" in page,
+              "parsed:", {k: str(v)[:80] for k, v in careers.parse_job_page(page).items()})
+        t = re.search(r"<title>(.*?)</title>", page, re.S)
+        print("title tag:", t.group(1).strip()[:120] if t else None)
+
+
 def main():
     s = requests.Session()
-    google(s)
-    for b in TALEO:
-        taleo(s, b)
+    taleo_portal(s, "https://aarcorp.taleo.net/careersection/sitemap.jss?portalCode=2&lang=en")
+    taleo_portal(s, "https://acthealth.taleo.net/careersection/sitemap.jss")
     return 0
 
 
