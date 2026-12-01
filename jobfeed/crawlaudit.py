@@ -90,8 +90,8 @@ def audit(stats: dict, crawl: dict, previous: dict | None, tuning_changes: list[
         advice.append("Rate limits are high: connection counts were lowered automatically; if they stay high, move "
                       "that platform to its own parallel group.")
     if cls_now.get("bot_check", 0) > 100:
-        advice.append("Many sites show bot checks to the cloud: those are paused for 14 days. The laptop fallback "
-                      "(home_run.sh) can read them from a home connection.")
+        advice.append("Many sites show bot checks: those are paused for 14 days and never forced. If the same sites "
+                      "keep doing it, leave them out.")
     if cls_now.get("no_jobs_markup", 0) > 200:
         advice.append("Many long-tail sites have no job markup: they're skipped on purpose. Consider a site-specific "
                       "reader for the biggest ones.")

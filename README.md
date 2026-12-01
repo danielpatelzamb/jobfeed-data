@@ -23,8 +23,7 @@ Each morning the workflow restores yesterday's index from the `index` release, u
     https://github.com/<owner>/jobfeed-data/releases/download/index/index.db.gz
 
 If a careers site answers GitHub's servers with a bot check, it's skipped (never forced) and shows as failing
-in `summary.json`. Run `./home_run.sh` on your own computer to read those sites from a home connection and
-republish; the next daily run carries on from there.
+in `summary.json`; it's paused for 14 days and tried again then, never from another connection.
 
 Contains only public job postings and public government data. Company board list: MIT-licensed, from
 github.com/Riley-Dorrington/job-board-aggregator (see `jobfeed/directory/LICENSE-company-lists.txt`).
