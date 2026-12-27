@@ -9,7 +9,8 @@ from datetime import datetime, timezone
 SORTS = {"best": "Best match", "newest": "Newest posted", "fit": "Best fit (AI)"}
 
 # Weights for "best match". Freshness fades to zero over FRESH_DAYS.
-W_FIT, W_REL, W_FRESH, W_EXP = 0.40, 0.25, 0.20, 0.15
+# W_RESUME: how much of what the posting asks for your resume already shows (resume.quick_fit)
+W_FIT, W_REL, W_FRESH, W_EXP, W_RESUME = 0.32, 0.22, 0.17, 0.13, 0.16
 FRESH_DAYS = 30.0
 W_LEARN = 0.20
 
@@ -77,7 +78,8 @@ def score_sql(have, stretch) -> tuple[str, list]:
             f" + {W_FRESH} * MAX(0.0, 1.0 - (julianday('now') - julianday(COALESCE(NULLIF(posted, ''), first_seen)))"
             f" / {FRESH_DAYS})"
             f" + {W_EXP} * (CASE WHEN years_min IS NULL OR ? < 0 THEN 0.8 WHEN years_min <= ? THEN 1.0"
-            f" WHEN years_min <= ? THEN 0.6 ELSE 0.0 END))"
+            f" WHEN years_min <= ? THEN 0.6 ELSE 0.0 END)"
+            f" + {W_RESUME} * COALESCE(MIN(1.0, resume_fit * 1.4), 0.5))"
             f" * (CASE WHEN ghost = 1 THEN 0.85 ELSE 1.0 END)")
     # what people like you saved, applied to and got interviews from (learn.py), once a model is trusted
     expr = f"(CASE WHEN learned IS NULL THEN {expr} ELSE {1 - W_LEARN} * {expr} + {W_LEARN} * learned END)"
