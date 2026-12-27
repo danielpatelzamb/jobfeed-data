@@ -9,6 +9,14 @@ on:
         description: "Also add every employer site with job markup from Web Data Commons (about 60,000 sites; adds ~30 min)"
         type: boolean
         default: false
+      fresh:
+        description: "Start a brand-new index if no earlier one can be found (normally the run stops instead)"
+        type: boolean
+        default: false
+      force_publish:
+        description: "Publish even if open roles fell by more than 30% since the last run"
+        type: boolean
+        default: false
 
 permissions:
   contents: write          # to publish the release files
@@ -44,11 +52,19 @@ jobs:
       - name: Start from yesterday's index
         run: |
           mkdir -p data
-          if gh release download index --pattern index.db.gz --dir data 2>/dev/null; then
-            gunzip -f data/index.db.gz
-          else
-            echo "no earlier index: first run"
-          fi
+          for name in index.db.gz index-prev.db.gz; do
+            if gh release download index --pattern "$name" --dir data 2>/dev/null; then
+              if [ "$name" != index.db.gz ]; then
+                mv "data/$name" data/index.db.gz
+                echo "::warning::Yesterday's index was missing; started from the one before it."
+              fi
+              gunzip -f data/index.db.gz && echo "restored $(du -h data/index.db | cut -f1) from $name"
+              exit 0
+            fi
+          done
+          if [ "${{ inputs.fresh }}" = "true" ]; then echo "No earlier index: starting fresh, as asked."; exit 0; fi
+          echo "::error::No earlier index to start from. Not rebuilding from scratch on its own: run the workflow by hand with 'fresh' ticked if that's really wanted."
+          exit 1
       - name: Crawl ${{ matrix.group }}
         run: python -m jobfeed.datajob crawl --group ${{ matrix.group }} --workers ${{ matrix.workers }} --minutes 240
       - name: Package this group's results
@@ -63,7 +79,7 @@ jobs:
     # New company boards from Common Crawl's URL index (last two snapshots), weekly or when run by hand. Runs beside
     # the crawl; the boards it finds are crawled from the next day on.
     runs-on: ubuntu-latest
-    timeout-minutes: 200
+    timeout-minutes: 210
     steps:
       - name: Only on Mondays or by hand
         id: when
@@ -85,7 +101,10 @@ jobs:
           JOBFEED_DATA: scratch
         run: |
           mkdir -p scratch
-          python -m jobfeed.datajob discover --out boards-found.json --crawls 2 --max-pages 150 --minutes 180 || echo "[]" > boards-found.json
+          # The index was rebuilt from scratch after the 22 Dec publish failure: until 4 Jan, look further back
+          # (four Common Crawl snapshots) to find the company sites it lost again.
+          CRAWLS=2; [ "$(date -u +%Y%m%d)" -le 20270104 ] && CRAWLS=4
+          python -m jobfeed.datajob discover --out boards-found.json --crawls $CRAWLS --max-pages 150 --minutes 185 || echo "[]" > boards-found.json
       - uses: actions/upload-artifact@v4
         if: steps.when.outputs.go == '1'
         with:
@@ -113,11 +132,19 @@ jobs:
       - name: Start from yesterday's index (keeps first-seen dates, reposts and history)
         run: |
           mkdir -p data
-          if gh release download index --pattern index.db.gz --dir data 2>/dev/null; then
-            gunzip -f data/index.db.gz && echo "restored $(du -h data/index.db | cut -f1)"
-          else
-            echo "no earlier index: first run"
-          fi
+          for name in index.db.gz index-prev.db.gz; do
+            if gh release download index --pattern "$name" --dir data 2>/dev/null; then
+              if [ "$name" != index.db.gz ]; then
+                mv "data/$name" data/index.db.gz
+                echo "::warning::Yesterday's index was missing; started from the one before it."
+              fi
+              gunzip -f data/index.db.gz && echo "restored $(du -h data/index.db | cut -f1) from $name"
+              exit 0
+            fi
+          done
+          if [ "${{ inputs.fresh }}" = "true" ]; then echo "No earlier index: starting fresh, as asked."; exit 0; fi
+          echo "::error::No earlier index to start from. Not rebuilding from scratch on its own: run the workflow by hand with 'fresh' ticked if that's really wanted."
+          exit 1
 
       - uses: actions/download-artifact@v4
         continue-on-error: true
@@ -151,7 +178,8 @@ jobs:
         run: |
           if [ "$(date -u +%u)" = "1" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             WDC=""
-            if [ "${{ inputs.long_tail }}" = "true" ]; then
+            BOARDS=$(python -c "import sqlite3; print(sqlite3.connect('data/index.db').execute('SELECT COUNT(*) FROM boards').fetchone()[0])")
+            if [ "${{ inputs.long_tail }}" = "true" ] || [ "$BOARDS" -lt 90000 ]; then   # small directory: refill it
               base=https://data.dws.informatik.uni-mannheim.de/structureddata/2024-12/quads/classspecific/JobPosting
               WDC=$(for i in $(seq 0 13); do printf "%s/part_%s.gz," "$base" "$i"; done)
             fi
@@ -164,10 +192,44 @@ jobs:
       - name: Signals, cleanup and export
         run: python -m jobfeed.datajob finish --out index.db.gz --summary summary.json
 
+      - name: Check before publishing (a big drop keeps yesterday's index instead)
+        run: |
+          python - <<'PY'
+          import json, sqlite3, sys
+          row = sqlite3.connect("data/index.db").execute("SELECT value FROM meta WHERE key = 'audit_history'").fetchone()
+          h = json.loads(row[0]) if row else []
+          if len(h) >= 2 and h[-2].get("open") and h[-1].get("open", 0) < 0.7 * h[-2]["open"]:
+              msg = f"Open roles fell from {h[-2]['open']:,} to {h[-1]['open']:,}"
+              if "${{ inputs.force_publish }}" == "true":
+                  print(f"::warning::{msg}; publishing anyway, as asked.")
+              else:
+                  print(f"::error::{msg}. Not publishing: yesterday's index stays live. Run by hand with 'force_publish' if this is right.")
+                  sys.exit(1)
+          print("ok:", h[-1].get("open") if h else "no history yet")
+          PY
+
       - name: Publish
         run: |
           gh release view index >/dev/null 2>&1 || gh release create index --title "Job index" --notes "Rebuilt daily by the workflow. index.db.gz is the data; summary.json says what came in."
-          gh release upload index index.db.gz summary.json audit.json --clobber
+          # Upload under a new name first; only once it's fully up does it replace yesterday's, which is kept as
+          # index-prev.db.gz. A failed upload never leaves the release without an index.
+          cp index.db.gz index-next.db.gz
+          gh release upload index index-next.db.gz --clobber
+          python - <<'PY'
+          import json, os, subprocess
+          repo = os.environ["GITHUB_REPOSITORY"]
+          assets = json.loads(subprocess.check_output(["gh", "api", f"repos/{repo}/releases/tags/index", "--jq", ".assets"]))
+          ids = {a["name"]: a["id"] for a in assets}
+          gh = lambda *a: subprocess.check_call(["gh", "api", *a], stdout=subprocess.DEVNULL)
+          assert "index-next.db.gz" in ids, "upload didn't land"
+          if "index.db.gz" in ids:
+              if "index-prev.db.gz" in ids:
+                  gh("-X", "DELETE", f"repos/{repo}/releases/assets/{ids['index-prev.db.gz']}")
+              gh("-X", "PATCH", f"repos/{repo}/releases/assets/{ids['index.db.gz']}", "-f", "name=index-prev.db.gz")
+          gh("-X", "PATCH", f"repos/{repo}/releases/assets/{ids['index-next.db.gz']}", "-f", "name=index.db.gz")
+          print("published; yesterday's kept as index-prev.db.gz")
+          PY
+          gh release upload index summary.json audit.json --clobber
           python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
           import json; s = json.load(open("summary.json"))
           print(f"### {s['open']:,} open roles from {s['companies']:,} companies")

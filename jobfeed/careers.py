@@ -331,6 +331,69 @@ def icims_from_url(url: str) -> dict | None:
     return {"id": m.group(1), "title": _unslug(m.group(2)).title(), "location": ""} if m else None
 
 
+_US_ST = set("AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND "
+             "OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY PR".split())
+_CA_PROV = set("AB BC MB NB NL NS NT NU ON PE QC SK YT".split())
+# first words of places that take two (or three) words, so "Fountain-Valley-Senior-Manager" keeps its city whole
+_TWO_WORD = {"new", "san", "los", "las", "santa", "saint", "st", "st.", "fort", "ft", "grand", "salt", "little", "palm",
+             "fountain", "north", "south", "east", "west", "long", "lake", "sioux", "cedar", "oklahoma", "kansas",
+             "jersey", "baton", "corpus", "colorado", "virginia", "overland", "round", "college", "rancho", "el", "del",
+             "port", "mount", "mt", "glen", "bowling", "coral", "daly", "elk", "iowa", "sugar", "green", "pleasant",
+             "hong", "kuala", "sao", "são", "buenos", "rio", "tel", "ho", "abu", "mexico", "panama", "costa", "puerto",
+             "ciudad", "la", "le", "den", "kota", "petaling", "shah", "cape", "ann", "white", "high", "cherry", "post",
+             "chapel", "winston", "wilkes", "hot", "silver", "red", "falls", "battle", "bay", "bloomfield", "boca",
+             "carson", "cocoa", "college", "eden", "glen", "half", "huntington", "indian", "kennett", "king", "lees",
+             "menlo", "newport", "oak", "ocean", "orange", "redwood", "royal", "schiller", "spring", "sterling",
+             "thousand", "union", "van", "walnut", "warner", "west", "wichita", "woodland", "fond", "eau", "des",
+             "beverly", "buffalo", "broken", "canal", "clifton", "crystal", "deer", "dearborn", "downers", "eagle",
+             "elk", "federal", "flower", "foster", "garden", "great", "hanover", "harbor", "highland", "hoffman",
+             "iron", "jefferson", "lake", "lincoln", "maple", "marina", "mission", "mountain", "national", "palo",
+             "park", "pine", "rock", "rolling", "sandy", "scotts", "shelby", "sun", "temple", "twin", "upper",
+             "vernon", "virginia", "watkins", "wheat", "winter"}
+_THREE_WORD = {"salt lake city", "rancho santa margarita", "rancho cucamonga ca", "kuala lumpur", "port st lucie",
+               "palm beach gardens", "west palm beach", "north little rock", "south salt lake", "la canada flintridge",
+               "st louis park", "saint louis park", "fort walton beach", "new york city", "ho chi minh"}
+
+
+def sf_from_url(url: str) -> dict | None:
+    """SuccessFactors career-site links put the place in the slug: /job/<City>-<Title>-<ST>-<ZIP>/<id>/ in the US,
+    /job/<City>-<Title>/<id>/ elsewhere. Returns id, a clean title and "City, ST" (or the city)."""
+    m = re.search(r"/job/([^/]+)/(\d{4,})/?", url)
+    if not m:
+        return generic_from_url(url)
+    tail = _unslug(m.group(1)).split()
+    bare = lambda w: w.rstrip(",")  # noqa: E731
+    state = ""
+    # trailing place codes: "ST 12345", "ST 12345 6789", Canada "ON A1A 1A1" (the slug may write 0 as O)
+    if len(tail) >= 4 and re.fullmatch(r"\d{5}", bare(tail[-2])) and re.fullmatch(r"\d{4}", tail[-1]) \
+            and bare(tail[-3]) in _US_ST:
+        state, tail = bare(tail[-3]), tail[:-3]
+    elif len(tail) >= 3 and re.fullmatch(r"\d{5}", tail[-1]) and bare(tail[-2]) in _US_ST:
+        state, tail = bare(tail[-2]), tail[:-2]
+    elif len(tail) >= 4 and re.fullmatch(r"[A-Z][\dO][A-Z]", tail[-2]) and re.fullmatch(r"[\dO][A-Z][\dO]", tail[-1]) \
+            and bare(tail[-3]) in _CA_PROV:
+        state, tail = bare(tail[-3]), tail[:-3]
+    elif len(tail) >= 3 and tail[-1] in _US_ST and tail[-1].isupper():
+        state, tail = tail[-1], tail[:-1]
+    n = 1
+    low = [bare(w).lower() for w in tail]
+    if len(tail) >= 4 and " ".join(low[:3]) in _THREE_WORD:
+        n = 3
+    elif len(tail) >= 3 and (low[0] in _TWO_WORD or " ".join(low[:2]) in _THREE_WORD):
+        n = 2
+    city, title = " ".join(bare(w) for w in tail[:n]), " ".join(tail[n:])
+    for end_ in (f" {city}, {state}", f" {city},", f" {city}"):  # "... Remote Lodge Chapleau, ON": said twice
+        if city and title.endswith(end_):
+            title = title[: -len(end_)]
+            break
+    if state and title.endswith(f" {state}"):
+        title = title[: -len(state) - 1]
+    if not title:
+        title, city = " ".join(tail), ""
+    place = f"{city.title() if city.isupper() else city}, {state}" if city and state else (city or "")
+    return {"id": m.group(2), "title": title.strip(" -,"), "location": place}
+
+
 def generic_from_url(url: str) -> dict | None:
     # SuccessFactors: /job/<City-Title>/<id>/ ; Taleo: jobdetail.ftl?job=<id> ; Oracle: /job/<id> or /requisitions/preview/<id>
     for rx in (r"/job/([^/]+)/(\d{4,})/?", r"/jobs/(\d{6,})/([^/]+)/?", r"jobdetail\.ftl\?job=([A-Za-z0-9-]+)",
@@ -380,7 +443,8 @@ def fetch_careersite(ats: str, board: str, company: str = "", session=None, exis
         raise BoardError("robots.txt doesn't allow reading this site's sitemap")
     rx = _JOBISH if ats in ("workday", "icims", "successfactors", "taleo", "oracle") else _JOBISH_ANY
     entries = read_sitemaps(s, starts, keep=lambda u: bool(rx.search(u)) and not u.endswith("/jobs/intro"))
-    parse_url = {"workday": workday_from_url, "icims": icims_from_url}.get(ats, generic_from_url)
+    parse_url = {"workday": workday_from_url, "icims": icims_from_url,
+                 "successfactors": sf_from_url}.get(ats, generic_from_url)
     existing = existing or {}
     name = company or _company_from_board(ats, board)
     jobs, fetched = [], 0
@@ -417,15 +481,39 @@ def fetch_careersite(ats: str, board: str, company: str = "", session=None, exis
     return jobs
 
 
+_PLATFORM_HOSTS = ("jobs2web.com", "successfactors.com", "successfactors.eu", "hr.cloud.sap", "taleo.net",
+                   "oraclecloud.com", "icims.com")
+_GENERIC_LABELS = {"www", "careers", "career", "jobs", "job", "apply", "jobdetails", "join", "work", "recruiting",
+                   "internal-careers", "external-careers", "talent", "hiring", "opportunities", "people", "en", "us"}
+
+
 def _company_from_board(ats: str, board: str) -> str:
+    """A readable company name from a careers site's address (names.py improves it later from the index's own
+    names): careers.thehersheycompany.com -> Thehersheycompany, internal-careers.allianz.com -> Allianz,
+    aramarkcareers.com -> Aramark, careers-crocsinc.jobs.hr.cloud.sap -> Crocsinc, careers.te.com -> TE."""
     if ats == "workday":
         return board.split("|")[0]
     if ats == "icims":
         return re.sub(r"^careers-", "", board)
-    host = urlparse(board if board.startswith("http") else "https://" + board).netloc
-    parts = [p for p in host.split(".") if p not in ("www", "careers", "jobs", "career", "com", "net", "org", "io",
-                                                      "taleo", "jobs2web", "successfactors", "oraclecloud")]
-    return parts[0] if parts else host
+    host = urlparse(board if board.startswith("http") else "https://" + board).netloc.lower()
+    labels = host.split(".")
+    if any(host.endswith(p) for p in _PLATFORM_HOSTS):
+        cand = [labels[0]]  # tenant.jobs2web.com, careers-x.jobs.hr.cloud.sap: the tenant is the first label
+    else:
+        # the registrable name: the label before the public suffix (co.uk, com.au... count as one)
+        core = labels[:-2] if len(labels) >= 3 and len(labels[-1]) == 2 and labels[-2] in ("co", "com", "org", "net",
+                                                                                           "ac", "gov") else labels[:-1]
+        cand = [core[-1]] if core else labels[:1]
+        if cand[0] in _GENERIC_LABELS and len(core) >= 2:
+            cand = [core[-2]]
+    name = cand[0]
+    name = re.sub(r"^(?:careers?|jobs?|internal|external)-|-(?:careers?|jobs?)$", "", name)
+    name = re.sub(r"(?<=[a-z]{3})(?:careers?|jobs)$", "", name)  # aramarkcareers -> aramark
+    if name in _GENERIC_LABELS or not name:
+        return labels[-2] if len(labels) >= 2 else host
+    if len(name) <= 4 and name.isalpha():
+        return name.upper()
+    return " ".join(w.capitalize() for w in name.split("-"))
 
 
 # Workday URLs already carry the title, place and job id, so the daily crawl reads only robots.txt and the sitemap

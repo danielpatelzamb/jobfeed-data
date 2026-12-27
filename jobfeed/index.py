@@ -243,8 +243,10 @@ class JobIndex:
         cls = classify(error) if not ok else None
         now = datetime.now(timezone.utc)
         with self.lock:
-            row = self.db.execute("SELECT fails FROM boards WHERE ats=? AND board=?", (ats, board)).fetchone()
+            row = self.db.execute("SELECT fails, last_ok FROM boards WHERE ats=? AND board=?", (ats, board)).fetchone()
             fails = (row["fails"] if row else 0)
+            if cls == "no_such_site" and row and row["last_ok"]:
+                cls = "network"  # it worked before: a DNS hiccup, not a missing site; retry soon
             if ok:
                 status, fails, nxt = ("ok" if count else "empty"), 0, None
                 if not count:  # empty boards rarely change; check twice a week

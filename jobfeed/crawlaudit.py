@@ -17,11 +17,15 @@ from datetime import datetime, timezone
 CLASSES = ("rate_limited", "bot_check", "robots", "timeout", "server_error", "not_found", "no_jobs_markup", "parse",
            "network", "other")
 
-BACKOFF_DAYS = {"bot_check": 14, "robots": 14, "rate_limited": 1, "not_found": 14}
+BACKOFF_DAYS = {"bot_check": 14, "robots": 14, "rate_limited": 1, "not_found": 14,
+                "no_such_site": 30}  # its web address doesn't exist (DNS): usually a wrong guess in a starter list
 
 
 def classify(err: str) -> str:
     e = (err or "").lower()
+    if ("failed to resolve" in e or "name or service not known" in e or "nodename nor servname" in e
+            or "getaddrinfo failed" in e or "no address associated" in e):
+        return "no_such_site"
     if "429" in e or "too many" in e or "rate" in e and "limit" in e:
         return "rate_limited"
     if "bot check" in e or "captcha" in e or "cloudflare" in e or "access denied" in e or "http 403" in e:
@@ -60,7 +64,7 @@ def tune(defaults: dict[str, int], previous: dict[str, int], platforms: dict, mi
             new = max(1, int(cur * 0.6))
         elif to > 0.15:
             new = max(1, int(cur * 0.8))
-        elif fail < 0.03 and minutes_left:
+        elif fail < 0.03 and rl < 0.005 and minutes_left:  # any real share of "slow down" answers: hold steady
             new = min(base * 2, cur + max(1, cur // 4))
         if new != cur and p != "lever":  # Lever is paced by its own crawl delay
             tuned[p] = new
